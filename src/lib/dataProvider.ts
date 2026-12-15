@@ -1,3 +1,4 @@
+
 import { SEED_BUNDLE } from '../data/seedData';
 import type {
   AuthState,
@@ -17,6 +18,10 @@ export interface AdminOverviewData extends PortfolioBundle {
   contact_messages: ContactMessage[];
 }
 
+// --------------------------------------------------
+// API HELPER
+// --------------------------------------------------
+
 async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
@@ -26,58 +31,100 @@ async function apiRequest<T>(
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
   };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+
+  if (token) headers.Authorization = `Bearer ${token}`;
+
   const res = await fetch(path, { ...options, headers });
   const data = await res.json().catch(() => ({}));
+
   if (!res.ok) {
     throw new Error((data as { error?: string }).error || 'Request failed');
   }
+
   return data as T;
 }
 
-export async function fetchPublicPortfolio(): Promise<PortfolioBundle> {
-  if (isSupabaseConfigured && supabase) {
-    const [profileRes, projRes, skillRes, eduRes, expRes, certRes, setRes] =
-      await Promise.all([
-        supabase.from('profiles').select('*').limit(1).maybeSingle(),
-        supabase.from('projects').select('*').eq('is_published', true).order('sort_order'),
-        supabase.from('skills').select('*').eq('is_visible', true).order('sort_order'),
-        supabase.from('education').select('*').order('sort_order'),
-        supabase.from('experience').select('*').order('sort_order'),
-        supabase.from('certifications').select('*').order('sort_order'),
-        supabase.from('site_settings').select('*').limit(1).maybeSingle(),
-      ]);
+// --------------------------------------------------
+// SUPABASE ERROR HELPER
+// --------------------------------------------------
 
-    return {
-      profile: (profileRes.data as ProfileData) || SEED_BUNDLE.profile,
-      projects:
-        projRes.data && projRes.data.length > 0
-          ? (projRes.data as ProjectItem[])
-          : SEED_BUNDLE.projects,
-      skills:
-        skillRes.data && skillRes.data.length > 0
-          ? (skillRes.data as SkillItem[])
-          : SEED_BUNDLE.skills,
-      education:
-        eduRes.data && eduRes.data.length > 0
-          ? (eduRes.data as EducationItem[])
-          : SEED_BUNDLE.education,
-      experience:
-        expRes.data && expRes.data.length > 0
-          ? (expRes.data as ExperienceItem[])
-          : SEED_BUNDLE.experience,
-      certifications:
-        certRes.data && certRes.data.length > 0
-          ? (certRes.data as CertificationItem[])
-          : SEED_BUNDLE.certifications,
-      settings: (setRes.data as SiteSettings) || SEED_BUNDLE.settings,
-    };
+function throwIfError(error: { message: string } | null, table: string) {
+  if (error) {
+    console.error(`Supabase error in ${table}:`, error);
+    throw new Error(`${table}: ${error.message}`);
+  }
+}
+
+// --------------------------------------------------
+// PUBLIC PORTFOLIO
+// --------------------------------------------------
+
+export async function fetchPublicPortfolio(): Promise<PortfolioBundle> {
+  if (!isSupabaseConfigured || !supabase) {
+    return apiRequest<PortfolioBundle>('/api/portfolio');
   }
 
-  return apiRequest<PortfolioBundle>('/api/portfolio');
+  const [
+    profileRes,
+    projRes,
+    skillRes,
+    eduRes,
+    expRes,
+    certRes,
+    setRes,
+  ] = await Promise.all([
+    supabase.from('profiles').select('*').limit(1).maybeSingle(),
+
+    supabase.from('projects')
+      .select('*')
+      .eq('is_published', true)
+      .order('sort_order', { ascending: true }),
+
+    supabase.from('skills')
+      .select('*')
+      .eq('is_visible', true)
+      .order('sort_order', { ascending: true }),
+
+    supabase.from('education')
+      .select('*')
+      .order('sort_order', { ascending: true }),
+
+    supabase.from('experience')
+      .select('*')
+      .order('sort_order', { ascending: true }),
+
+    supabase.from('certifications')
+      .select('*')
+      .order('sort_order', { ascending: true }),
+
+    supabase.from('site_settings').select('*').limit(1).maybeSingle(),
+  ]);
+
+  throwIfError(profileRes.error, 'profiles');
+  throwIfError(projRes.error, 'projects');
+  throwIfError(skillRes.error, 'skills');
+  throwIfError(eduRes.error, 'education');
+  throwIfError(expRes.error, 'experience');
+  throwIfError(certRes.error, 'certifications');
+  throwIfError(setRes.error, 'site_settings');
+
+  return {
+    profile: (profileRes.data as ProfileData) || SEED_BUNDLE.profile,
+
+    // Use actual database records, even when the tables are empty.
+    projects: (projRes.data as ProjectItem[]) || [],
+    skills: (skillRes.data as SkillItem[]) || [],
+    education: (eduRes.data as EducationItem[]) || [],
+    experience: (expRes.data as ExperienceItem[]) || [],
+    certifications: (certRes.data as CertificationItem[]) || [],
+
+    settings: (setRes.data as SiteSettings) || SEED_BUNDLE.settings,
+  };
 }
+
+// --------------------------------------------------
+// CONTACT FORM
+// --------------------------------------------------
 
 export async function submitContactMessage(payload: {
   name: string;
@@ -86,19 +133,30 @@ export async function submitContactMessage(payload: {
   message: string;
 }): Promise<void> {
   if (isSupabaseConfigured && supabase) {
-    const { error } = await supabase.from('contact_messages').insert([payload]);
-    if (error) throw new Error(error.message);
+    const { error } = await supabase
+      .from('contact_messages')
+      .insert([payload]);
+
+    throwIfError(error, 'contact_messages');
     return;
   }
+
   await apiRequest('/api/contact', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
+// --------------------------------------------------
+// AUTHENTICATION
+// --------------------------------------------------
+
 export async function checkAuthStatus(): Promise<AuthState> {
   if (isSupabaseConfigured && supabase) {
-    const { data } = await supabase.auth.getSession();
+    const { data, error } = await supabase.auth.getSession();
+
+    if (error) throw new Error(error.message);
+
     return {
       mode: 'supabase',
       authenticated: Boolean(data.session),
@@ -108,7 +166,11 @@ export async function checkAuthStatus(): Promise<AuthState> {
     };
   }
 
-  const status = await apiRequest<{ mode: 'local'; needsSetup: boolean }>('/api/auth/status');
+  const status = await apiRequest<{
+    mode: 'local';
+    needsSetup: boolean;
+  }>('/api/auth/status');
+
   return {
     mode: 'local',
     authenticated: false,
@@ -118,11 +180,18 @@ export async function checkAuthStatus(): Promise<AuthState> {
   };
 }
 
-export async function setupLocalAdmin(email: string, password: string): Promise<AuthState> {
-  const result = await apiRequest<{ email: string; token: string }>('/api/auth/setup', {
+export async function setupLocalAdmin(
+  email: string,
+  password: string,
+): Promise<AuthState> {
+  const result = await apiRequest<{
+    email: string;
+    token: string;
+  }>('/api/auth/setup', {
     method: 'POST',
     body: JSON.stringify({ email, password }),
   });
+
   return {
     mode: 'local',
     authenticated: true,
@@ -132,12 +201,20 @@ export async function setupLocalAdmin(email: string, password: string): Promise<
   };
 }
 
-export async function loginAdmin(email: string, password: string): Promise<AuthState> {
+export async function loginAdmin(
+  email: string,
+  password: string,
+): Promise<AuthState> {
   if (isSupabaseConfigured && supabase) {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+
     if (error || !data.session) {
       throw new Error(error?.message || 'Invalid login credentials.');
     }
+
     return {
       mode: 'supabase',
       authenticated: true,
@@ -147,10 +224,14 @@ export async function loginAdmin(email: string, password: string): Promise<AuthS
     };
   }
 
-  const result = await apiRequest<{ email: string; token: string }>('/api/auth/login', {
+  const result = await apiRequest<{
+    email: string;
+    token: string;
+  }>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password }),
   });
+
   return {
     mode: 'local',
     authenticated: true,
@@ -162,23 +243,57 @@ export async function loginAdmin(email: string, password: string): Promise<AuthS
 
 export async function logoutAdmin(): Promise<void> {
   if (isSupabaseConfigured && supabase) {
-    await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut();
+    if (error) throw new Error(error.message);
   }
 }
 
-export async function fetchAdminOverview(token: string | null): Promise<AdminOverviewData> {
+// --------------------------------------------------
+// ADMIN OVERVIEW
+// --------------------------------------------------
+
+export async function fetchAdminOverview(
+  token: string | null,
+): Promise<AdminOverviewData> {
   if (isSupabaseConfigured && supabase) {
-    const [profileRes, projRes, skillRes, eduRes, expRes, certRes, setRes, msgRes] =
-      await Promise.all([
-        supabase.from('profiles').select('*').limit(1).maybeSingle(),
-        supabase.from('projects').select('*').order('sort_order'),
-        supabase.from('skills').select('*').order('sort_order'),
-        supabase.from('education').select('*').order('sort_order'),
-        supabase.from('experience').select('*').order('sort_order'),
-        supabase.from('certifications').select('*').order('sort_order'),
-        supabase.from('site_settings').select('*').limit(1).maybeSingle(),
-        supabase.from('contact_messages').select('*').order('created_at', { ascending: false }),
-      ]);
+    const results = await Promise.all([
+      supabase.from('profiles').select('*').limit(1).maybeSingle(),
+      supabase.from('projects').select('*').order('sort_order'),
+      supabase.from('skills').select('*').order('sort_order'),
+      supabase.from('education').select('*').order('sort_order'),
+      supabase.from('experience').select('*').order('sort_order'),
+      supabase.from('certifications').select('*').order('sort_order'),
+      supabase.from('site_settings').select('*').limit(1).maybeSingle(),
+      supabase.from('contact_messages').select('*').order('created_at', {
+        ascending: false,
+      }),
+    ]);
+
+    const labels = [
+      'profiles',
+      'projects',
+      'skills',
+      'education',
+      'experience',
+      'certifications',
+      'site_settings',
+      'contact_messages',
+    ];
+
+    results.forEach((result, index) => {
+      throwIfError(result.error, labels[index]);
+    });
+
+    const [
+      profileRes,
+      projRes,
+      skillRes,
+      eduRes,
+      expRes,
+      certRes,
+      setRes,
+      msgRes,
+    ] = results;
 
     return {
       profile: (profileRes.data as ProfileData) || SEED_BUNDLE.profile,
@@ -192,38 +307,72 @@ export async function fetchAdminOverview(token: string | null): Promise<AdminOve
     };
   }
 
-  return apiRequest<AdminOverviewData>('/api/admin/overview', {}, token);
+  return apiRequest<AdminOverviewData>(
+    '/api/admin/overview',
+    {},
+    token,
+  );
 }
+
+// --------------------------------------------------
+// PROFILE
+// --------------------------------------------------
 
 export async function saveProfile(
   profile: Partial<ProfileData>,
   token: string | null,
 ): Promise<ProfileData> {
   if (isSupabaseConfigured && supabase) {
+    const payload = {
+      ...profile,
+      id: profile.id || SEED_BUNDLE.profile.id,
+      updated_at: new Date().toISOString(),
+    };
+
     const { data, error } = await supabase
       .from('profiles')
-      .upsert({ id: 'default-profile', ...profile, updated_at: new Date().toISOString() })
+      .upsert(payload)
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'profiles');
+
+    if (!data) throw new Error('Profile was not saved.');
+
     return data as ProfileData;
   }
+
   return apiRequest<ProfileData>(
     '/api/admin/profile',
-    { method: 'PUT', body: JSON.stringify(profile) },
+    {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    },
     token,
   );
 }
+
+// --------------------------------------------------
+// PROJECTS
+// --------------------------------------------------
 
 export async function createProject(
   project: Partial<ProjectItem>,
   token: string | null,
 ): Promise<ProjectItem> {
   if (isSupabaseConfigured && supabase) {
-    const { data, error } = await supabase.from('projects').insert([project]).select().single();
-    if (error) throw new Error(error.message);
+    const { data, error } = await supabase
+      .from('projects')
+      .insert([project])
+      .select()
+      .single();
+
+    throwIfError(error, 'projects');
+    if (!data) throw new Error('Project was not created.');
+
     return data as ProjectItem;
   }
+
   return apiRequest<ProjectItem>(
     '/api/admin/projects',
     { method: 'POST', body: JSON.stringify(project) },
@@ -243,9 +392,13 @@ export async function updateProject(
       .eq('id', id)
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'projects');
+    if (!data) throw new Error('Project was not updated.');
+
     return data as ProjectItem;
   }
+
   return apiRequest<ProjectItem>(
     `/api/admin/projects/${id}`,
     { method: 'PUT', body: JSON.stringify(project) },
@@ -253,24 +406,45 @@ export async function updateProject(
   );
 }
 
-export async function deleteProject(id: string, token: string | null): Promise<void> {
+export async function deleteProject(
+  id: string,
+  token: string | null,
+): Promise<void> {
   if (isSupabaseConfigured && supabase) {
     const { error } = await supabase.from('projects').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    throwIfError(error, 'projects');
     return;
   }
+
   await apiRequest(`/api/admin/projects/${id}`, { method: 'DELETE' }, token);
 }
 
-export async function reorderProjects(ids: string[], token: string | null): Promise<ProjectItem[]> {
+export async function reorderProjects(
+  ids: string[],
+  token: string | null,
+): Promise<ProjectItem[]> {
   if (isSupabaseConfigured && supabase) {
     const client = supabase;
-    await Promise.all(
-      ids.map((id, idx) => client.from('projects').update({ sort_order: idx + 1 }).eq('id', id)),
+
+    const results = await Promise.all(
+      ids.map((id, idx) =>
+        client.from('projects')
+          .update({ sort_order: idx + 1 })
+          .eq('id', id),
+      ),
     );
-    const { data } = await client.from('projects').select('*').order('sort_order');
+
+    results.forEach(result => throwIfError(result.error, 'projects'));
+
+    const { data, error } = await client
+      .from('projects')
+      .select('*')
+      .order('sort_order');
+
+    throwIfError(error, 'projects');
     return (data as ProjectItem[]) || [];
   }
+
   return apiRequest<ProjectItem[]>(
     '/api/admin/projects/reorder',
     { method: 'PUT', body: JSON.stringify({ ids }) },
@@ -278,15 +452,27 @@ export async function reorderProjects(ids: string[], token: string | null): Prom
   );
 }
 
+// --------------------------------------------------
+// SKILLS
+// --------------------------------------------------
+
 export async function createSkill(
   skill: Partial<SkillItem>,
   token: string | null,
 ): Promise<SkillItem> {
   if (isSupabaseConfigured && supabase) {
-    const { data, error } = await supabase.from('skills').insert([skill]).select().single();
-    if (error) throw new Error(error.message);
+    const { data, error } = await supabase
+      .from('skills')
+      .insert([skill])
+      .select()
+      .single();
+
+    throwIfError(error, 'skills');
+    if (!data) throw new Error('Skill was not created.');
+
     return data as SkillItem;
   }
+
   return apiRequest<SkillItem>(
     '/api/admin/skills',
     { method: 'POST', body: JSON.stringify(skill) },
@@ -306,9 +492,13 @@ export async function updateSkill(
       .eq('id', id)
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'skills');
+    if (!data) throw new Error('Skill was not updated.');
+
     return data as SkillItem;
   }
+
   return apiRequest<SkillItem>(
     `/api/admin/skills/${id}`,
     { method: 'PUT', body: JSON.stringify(skill) },
@@ -316,24 +506,45 @@ export async function updateSkill(
   );
 }
 
-export async function deleteSkill(id: string, token: string | null): Promise<void> {
+export async function deleteSkill(
+  id: string,
+  token: string | null,
+): Promise<void> {
   if (isSupabaseConfigured && supabase) {
     const { error } = await supabase.from('skills').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    throwIfError(error, 'skills');
     return;
   }
+
   await apiRequest(`/api/admin/skills/${id}`, { method: 'DELETE' }, token);
 }
 
-export async function reorderSkills(ids: string[], token: string | null): Promise<SkillItem[]> {
+export async function reorderSkills(
+  ids: string[],
+  token: string | null,
+): Promise<SkillItem[]> {
   if (isSupabaseConfigured && supabase) {
     const client = supabase;
-    await Promise.all(
-      ids.map((id, idx) => client.from('skills').update({ sort_order: idx + 1 }).eq('id', id)),
+
+    const results = await Promise.all(
+      ids.map((id, idx) =>
+        client.from('skills')
+          .update({ sort_order: idx + 1 })
+          .eq('id', id),
+      ),
     );
-    const { data } = await client.from('skills').select('*').order('sort_order');
+
+    results.forEach(result => throwIfError(result.error, 'skills'));
+
+    const { data, error } = await client
+      .from('skills')
+      .select('*')
+      .order('sort_order');
+
+    throwIfError(error, 'skills');
     return (data as SkillItem[]) || [];
   }
+
   return apiRequest<SkillItem[]>(
     '/api/admin/skills/reorder',
     { method: 'PUT', body: JSON.stringify({ ids }) },
@@ -341,15 +552,27 @@ export async function reorderSkills(ids: string[], token: string | null): Promis
   );
 }
 
+// --------------------------------------------------
+// EDUCATION
+// --------------------------------------------------
+
 export async function createEducation(
   item: Partial<EducationItem>,
   token: string | null,
 ): Promise<EducationItem> {
   if (isSupabaseConfigured && supabase) {
-    const { data, error } = await supabase.from('education').insert([item]).select().single();
-    if (error) throw new Error(error.message);
+    const { data, error } = await supabase
+      .from('education')
+      .insert([item])
+      .select()
+      .single();
+
+    throwIfError(error, 'education');
+    if (!data) throw new Error('Education was not created.');
+
     return data as EducationItem;
   }
+
   return apiRequest<EducationItem>(
     '/api/admin/education',
     { method: 'POST', body: JSON.stringify(item) },
@@ -369,9 +592,13 @@ export async function updateEducation(
       .eq('id', id)
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'education');
+    if (!data) throw new Error('Education was not updated.');
+
     return data as EducationItem;
   }
+
   return apiRequest<EducationItem>(
     `/api/admin/education/${id}`,
     { method: 'PUT', body: JSON.stringify(item) },
@@ -379,24 +606,40 @@ export async function updateEducation(
   );
 }
 
-export async function deleteEducation(id: string, token: string | null): Promise<void> {
+export async function deleteEducation(
+  id: string,
+  token: string | null,
+): Promise<void> {
   if (isSupabaseConfigured && supabase) {
     const { error } = await supabase.from('education').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    throwIfError(error, 'education');
     return;
   }
+
   await apiRequest(`/api/admin/education/${id}`, { method: 'DELETE' }, token);
 }
+
+// --------------------------------------------------
+// EXPERIENCE
+// --------------------------------------------------
 
 export async function createExperience(
   item: Partial<ExperienceItem>,
   token: string | null,
 ): Promise<ExperienceItem> {
   if (isSupabaseConfigured && supabase) {
-    const { data, error } = await supabase.from('experience').insert([item]).select().single();
-    if (error) throw new Error(error.message);
+    const { data, error } = await supabase
+      .from('experience')
+      .insert([item])
+      .select()
+      .single();
+
+    throwIfError(error, 'experience');
+    if (!data) throw new Error('Experience was not created.');
+
     return data as ExperienceItem;
   }
+
   return apiRequest<ExperienceItem>(
     '/api/admin/experience',
     { method: 'POST', body: JSON.stringify(item) },
@@ -416,9 +659,13 @@ export async function updateExperience(
       .eq('id', id)
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'experience');
+    if (!data) throw new Error('Experience was not updated.');
+
     return data as ExperienceItem;
   }
+
   return apiRequest<ExperienceItem>(
     `/api/admin/experience/${id}`,
     { method: 'PUT', body: JSON.stringify(item) },
@@ -426,14 +673,22 @@ export async function updateExperience(
   );
 }
 
-export async function deleteExperience(id: string, token: string | null): Promise<void> {
+export async function deleteExperience(
+  id: string,
+  token: string | null,
+): Promise<void> {
   if (isSupabaseConfigured && supabase) {
     const { error } = await supabase.from('experience').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    throwIfError(error, 'experience');
     return;
   }
+
   await apiRequest(`/api/admin/experience/${id}`, { method: 'DELETE' }, token);
 }
+
+// --------------------------------------------------
+// CERTIFICATIONS
+// --------------------------------------------------
 
 export async function createCertification(
   item: Partial<CertificationItem>,
@@ -445,9 +700,13 @@ export async function createCertification(
       .insert([item])
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'certifications');
+    if (!data) throw new Error('Certification was not created.');
+
     return data as CertificationItem;
   }
+
   return apiRequest<CertificationItem>(
     '/api/admin/certifications',
     { method: 'POST', body: JSON.stringify(item) },
@@ -467,9 +726,13 @@ export async function updateCertification(
       .eq('id', id)
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'certifications');
+    if (!data) throw new Error('Certification was not updated.');
+
     return data as CertificationItem;
   }
+
   return apiRequest<CertificationItem>(
     `/api/admin/certifications/${id}`,
     { method: 'PUT', body: JSON.stringify(item) },
@@ -477,14 +740,30 @@ export async function updateCertification(
   );
 }
 
-export async function deleteCertification(id: string, token: string | null): Promise<void> {
+export async function deleteCertification(
+  id: string,
+  token: string | null,
+): Promise<void> {
   if (isSupabaseConfigured && supabase) {
-    const { error } = await supabase.from('certifications').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    const { error } = await supabase
+      .from('certifications')
+      .delete()
+      .eq('id', id);
+
+    throwIfError(error, 'certifications');
     return;
   }
-  await apiRequest(`/api/admin/certifications/${id}`, { method: 'DELETE' }, token);
+
+  await apiRequest(
+    `/api/admin/certifications/${id}`,
+    { method: 'DELETE' },
+    token,
+  );
 }
+
+// --------------------------------------------------
+// CONTACT MESSAGES
+// --------------------------------------------------
 
 export async function markMessageRead(
   id: string,
@@ -498,9 +777,13 @@ export async function markMessageRead(
       .eq('id', id)
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'contact_messages');
+    if (!data) throw new Error('Message was not updated.');
+
     return data as ContactMessage;
   }
+
   return apiRequest<ContactMessage>(
     `/api/admin/messages/${id}`,
     { method: 'PATCH', body: JSON.stringify({ is_read }) },
@@ -508,14 +791,26 @@ export async function markMessageRead(
   );
 }
 
-export async function deleteMessage(id: string, token: string | null): Promise<void> {
+export async function deleteMessage(
+  id: string,
+  token: string | null,
+): Promise<void> {
   if (isSupabaseConfigured && supabase) {
-    const { error } = await supabase.from('contact_messages').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    const { error } = await supabase
+      .from('contact_messages')
+      .delete()
+      .eq('id', id);
+
+    throwIfError(error, 'contact_messages');
     return;
   }
+
   await apiRequest(`/api/admin/messages/${id}`, { method: 'DELETE' }, token);
 }
+
+// --------------------------------------------------
+// SITE SETTINGS
+// --------------------------------------------------
 
 export async function saveSiteSettings(
   settings: Partial<SiteSettings>,
@@ -524,12 +819,20 @@ export async function saveSiteSettings(
   if (isSupabaseConfigured && supabase) {
     const { data, error } = await supabase
       .from('site_settings')
-      .upsert({ id: 'default-settings', ...settings, updated_at: new Date().toISOString() })
+      .upsert({
+        id: settings.id || 'default-settings',
+        ...settings,
+        updated_at: new Date().toISOString(),
+      })
       .select()
       .single();
-    if (error) throw new Error(error.message);
+
+    throwIfError(error, 'site_settings');
+    if (!data) throw new Error('Settings were not saved.');
+
     return data as SiteSettings;
   }
+
   return apiRequest<SiteSettings>(
     '/api/admin/settings',
     { method: 'PUT', body: JSON.stringify(settings) },
@@ -537,27 +840,56 @@ export async function saveSiteSettings(
   );
 }
 
+// --------------------------------------------------
+// MEDIA UPLOAD
+// --------------------------------------------------
+
 export async function uploadMediaFile(
   file: File,
   folder: string,
   token: string | null,
 ): Promise<{ url: string; file_type: 'image' | 'pdf' }> {
-  const allowedTypes = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
+  const allowedTypes = [
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'application/pdf',
+  ];
+
   if (!allowedTypes.includes(file.type)) {
-    throw new Error('Only PNG, JPEG, WEBP images or PDF files are supported.');
+    throw new Error(
+      'Only PNG, JPEG, WEBP images or PDF files are supported.',
+    );
   }
+
   if (file.size > 5 * 1024 * 1024) {
     throw new Error('File must be 5MB or smaller.');
   }
 
   if (isSupabaseConfigured && supabase) {
-    const ext = file.name.split('.').pop() || 'bin';
-    const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-    const { error } = await supabase.storage.from('portfolio-media').upload(path, file, {
-      upsert: true,
-    });
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
+
+    const safeFolder = folder.replace(/[^a-zA-Z0-9_-]/g, '-');
+
+    const path =
+      `${safeFolder}/${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}.${ext}`;
+
+    const { error } = await supabase.storage
+      .from('portfolio-media')
+      .upload(path, file, {
+        upsert: true,
+        contentType: file.type,
+        cacheControl: '3600',
+      });
+
     if (error) throw new Error(error.message);
-    const { data } = supabase.storage.from('portfolio-media').getPublicUrl(path);
+
+    const { data } = supabase.storage
+      .from('portfolio-media')
+      .getPublicUrl(path);
+
     return {
       url: data.publicUrl,
       file_type: file.type === 'application/pdf' ? 'pdf' : 'image',
@@ -566,8 +898,10 @@ export async function uploadMediaFile(
 
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
+
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error('Failed to read file.'));
+
     reader.readAsDataURL(file);
   });
 

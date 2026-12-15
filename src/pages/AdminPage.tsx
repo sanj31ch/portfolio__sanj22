@@ -99,11 +99,10 @@ export function AdminPage() {
     try {
       const data = await fetchAdminOverview(authState.token);
       setOverview(data);
-    } catch {
-      setAuthState((prev) =>
-        prev ? { ...prev, authenticated: false, token: null } : prev,
-      );
-    } finally {
+    } catch (error) {
+  console.error('Admin dashboard loading error:', error);
+  setOverview(null);
+} finally {
       setLoadingData(false);
     }
   }, [authState?.authenticated, authState?.token]);
