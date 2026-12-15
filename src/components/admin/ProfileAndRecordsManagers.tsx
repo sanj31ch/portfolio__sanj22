@@ -20,6 +20,8 @@ import type {
   ProfileData,
 } from '../../types/portfolio';
 
+const MAX_RESUME_BYTES = 5 * 1024 * 1024; // 5MB (matches server limit)
+
 // ---------------------------------------------------------------------------
 // 1. PROFILE MANAGER
 // ---------------------------------------------------------------------------
@@ -41,6 +43,7 @@ export function ProfileManager({
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadingResume, setUploadingResume] = useState(false);
+  const [removingResume, setRemovingResume] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -49,7 +52,9 @@ export function ProfileManager({
   }, [profile]);
 
   const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ''; // allow selecting the same file again
     if (!file) return;
     setUploadingPhoto(true);
     setError(null);
@@ -79,20 +84,49 @@ export function ProfileManager({
   };
 
   const handleResumeUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ''; // lets the admin re-select the same file later
     if (!file) return;
+
+    if (file.type !== 'application/pdf') {
+      setError('Resume must be a PDF file.');
+      return;
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      setError('Resume must be smaller than 5MB. Compress the PDF and try again.');
+      return;
+    }
+
     setUploadingResume(true);
     setError(null);
     try {
       const { url } = await uploadMediaFile(file, 'resume', token);
-      const updated = await saveProfile({ ...form, resume_url: url }, token);
-      setForm(updated);
-      onNotify('Resume PDF updated.');
+      // Save on top of the last saved profile so unsaved form edits
+      // are not published by accident.
+      const updated = await saveProfile({ ...profile, resume_url: url }, token);
+      setForm((f) => ({ ...f, resume_url: updated.resume_url }));
+      onNotify('Resume uploaded. It is now live on the public site.');
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Resume upload failed.');
     } finally {
       setUploadingResume(false);
+    }
+  };
+
+  const handleRemoveResume = async () => {
+    setRemovingResume(true);
+    setError(null);
+    try {
+      const updated = await saveProfile({ ...profile, resume_url: '' }, token);
+      setForm((f) => ({ ...f, resume_url: updated.resume_url }));
+      onNotify('Resume removed from the public site.');
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove resume.');
+    } finally {
+      setRemovingResume(false);
     }
   };
 
@@ -168,6 +202,7 @@ export function ProfileManager({
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
                 onChange={handlePhotoUpload}
+                disabled={uploadingPhoto}
                 className="sr-only"
               />
             </label>
@@ -183,6 +218,77 @@ export function ProfileManager({
           </div>
         </div>
       </div>
+
+      {/* Resume Card */}
+      <div className="rounded-2xl border border-[#C58B86]/25 bg-[#1B1316] p-6 flex flex-col sm:flex-row items-center gap-6">
+        <div className="w-28 h-28 rounded-xl border border-[#C58B86]/45 bg-[#3B101F] flex items-center justify-center shrink-0">
+          <FileText className="w-10 h-10 text-[#E8C9B8]" />
+        </div>
+        <div className="space-y-3 text-center sm:text-left">
+          <div>
+            <h3 className="font-display text-base font-semibold text-[#FAF4F0]">
+              Resume (PDF)
+            </h3>
+            <p className="text-xs text-[#D9AAA2] mt-0.5">
+              {form.resume_url
+                ? 'A resume is live. Visitors see a "Download My Resume" button on the public site.'
+                : 'No resume uploaded yet. Upload a PDF (max 5MB) to show the download button on the public site.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3">
+            <label
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#C58B86] hover:bg-[#D9AAA2] text-[#241A1D] text-xs font-semibold ${
+                uploadingResume ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>
+                {uploadingResume
+                  ? 'Uploading...'
+                  : form.resume_url
+                    ? 'Replace Resume PDF'
+                    : 'Upload Resume PDF'}
+              </span>
+              <input
+                type="file"
+                accept="application/pdf"
+                onChange={handleResumeUpload}
+                disabled={uploadingResume}
+                className="sr-only"
+              />
+            </label>
+            {form.resume_url && (
+              <>
+                <a
+                  href={form.resume_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-[#E8C9B8] underline"
+                >
+                  View Current Resume
+                </a>
+                <button
+                  type="button"
+                  onClick={handleRemoveResume}
+                  disabled={removingResume}
+                  className="px-4 py-2 rounded-lg border border-rose-400/35 text-xs font-medium text-rose-300 hover:bg-rose-950/50 disabled:opacity-60 cursor-pointer"
+                >
+                  {removingResume ? 'Removing...' : 'Remove Resume'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-400/40 bg-rose-950/50 px-4 py-2.5 text-xs text-rose-200"
+        >
+          {error}
+        </div>
+      )}
 
       <form
         onSubmit={handleSubmit}
@@ -282,51 +388,17 @@ export function ProfileManager({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
-          <div className="space-y-1.5">
-            <label className="block text-xs text-[#E8C9B8]">
-              Languages (comma-separated)
-            </label>
-            <input
-              type="text"
-              value={languagesText}
-              onChange={(e) => setLanguagesText(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-[#C58B86]/25 bg-[#241A1D] text-sm text-[#FAF4F0]"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-xs text-[#E8C9B8]">Resume PDF</label>
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#C58B86]/40 bg-[#3B101F]/70 hover:bg-[#511B30] text-xs font-medium text-[#FAF4F0] cursor-pointer">
-                <Upload className="w-3.5 h-3.5 text-[#E8C9B8]" />
-                <span>{uploadingResume ? 'Uploading...' : 'Upload New Resume PDF'}</span>
-                <input
-                  type="file"
-                  accept="application/pdf"
-                  onChange={handleResumeUpload}
-                  className="sr-only"
-                />
-              </label>
-              {form.resume_url && (
-                <a
-                  href={form.resume_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs text-[#E8C9B8] underline"
-                >
-                  View Current Resume
-                </a>
-              )}
-            </div>
-          </div>
+        <div className="space-y-1.5">
+          <label className="block text-xs text-[#E8C9B8]">
+            Languages (comma-separated)
+          </label>
+          <input
+            type="text"
+            value={languagesText}
+            onChange={(e) => setLanguagesText(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-lg border border-[#C58B86]/25 bg-[#241A1D] text-sm text-[#FAF4F0]"
+          />
         </div>
-
-        {error && (
-          <div className="rounded-lg border border-rose-400/40 bg-rose-950/50 px-4 py-2.5 text-xs text-rose-200">
-            {error}
-          </div>
-        )}
 
         <button
           type="submit"
@@ -592,7 +664,9 @@ export function ExperienceManager({
   };
 
   const handleCertUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setUploading(true);
     try {
@@ -838,7 +912,9 @@ export function CertificationsManager({
   };
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setUploading(true);
     try {
